@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Safe Drinks Widget</title>
+  <style>
+    :root {
+      --bg: #0b1320;
+      --panel: #121a2c;
+      --ink: #eef2ff;
+      --muted: #b6c2e2;
+      --accent: #5ce1e6;
+      --radius: 16px;
+      --gap: 14px;
+      --shadow: 0 12px 30px rgba(0,0,0,.28);
+    }
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Cantarell,Helvetica Neue,Arial}
+    safe-drinks-widget{display:block;max-width:960px;margin:40px auto;padding:0 16px}
+    @media (max-width:520px){ body{font-size:15px} }
+  </style>
+</head>
+<body>
+  <safe-drinks-widget target="14"></safe-drinks-widget>
+
+  <script>
+  class SafeDrinksWidget extends HTMLElement {
+    static get observedAttributes() { return ['target','tolerance','theme','accent','locale']; }
+    constructor(){
+      super();
+      this.attachShadow({mode:'open'});
+      this.locale = this.getAttribute('locale') || navigator.language || 'en-GB';
+      this.target = Number(this.getAttribute('target') || 14);
+      this.tolerance = Number(this.getAttribute('tolerance') || 0.5);
+      this.theme = (this.getAttribute('theme')||'dark').toLowerCase();
+      this.accent = this.getAttribute('accent') || 'var(--accent)';
+
+      this.catalog = [
+        { id:'pint-beer',     group:'Beer & lager',    label:'Pint of beer/lager (568ml @ 4%)',     ml:568, abv:4,   icon:'🍺' },
+        { id:'can-beer',      group:'Beer & lager',    label:'Can of beer/lager (440ml @ 5%)',      ml:440, abv:5,   icon:'🥫' },
+        { id:'bottle-beer',   group:'Beer & lager',    label:'Bottle of beer/lager (330ml @ 5%)',   ml:330, abv:5,   icon:'🍾' },
+        { id:'pint-cider',    group:'Cider',           label:'Pint of cider (568ml @ 4%)',          ml:568, abv:4,   icon:'🍏' },
+        { id:'can-cider',     group:'Cider',           label:'Can of cider (440ml @ 5%)',           ml:440, abv:5,   icon:'🥫' },
+        { id:'bottle-cider',  group:'Cider',           label:'Bottle of cider (330ml @ 5%)',        ml:330, abv:5,   icon:'🍎' },
+        { id:'wine-125',      group:'Wine & fizz',     label:'Wine small 125ml @ 13%',              ml:125, abv:13,  icon:'🍷' },
+        { id:'wine-175',      group:'Wine & fizz',     label:'Wine medium 175ml @ 13%',             ml:175, abv:13,  icon:'🍷' },
+        { id:'wine-250',      group:'Wine & fizz',     label:'Wine large 250ml @ 13%',              ml:250, abv:13,  icon:'🍷' },
+        { id:'wine-750',      group:'Wine & fizz',     label:'Wine bottle 750ml @ 13%',             ml:750, abv:13,  icon:'🍾' },
+        { id:'prosecco-125',  group:'Wine & fizz',     label:'Prosecco 125ml @ 11%',                ml:125, abv:11,  icon:'🥂' },
+        { id:'prosecco-175',  group:'Wine & fizz',     label:'Prosecco 175ml @ 11%',                ml:175, abv:11,  icon:'🥂' },
+        { id:'prosecco-250',  group:'Wine & fizz',     label:'Prosecco 250ml @ 11%',                ml:250, abv:11,  icon:'🥂' },
+        { id:'spirit-single', group:'Spirits & liqueurs', label:'Spirit single 25ml @ 40%',          ml:25,  abv:40,  icon:'🥃' },
+        { id:'spirit-double', group:'Spirits & liqueurs', label:'Spirit double 50ml @ 40%',          ml:50,  abv:40,  icon:'🥃' },
+        { id:'liqueur-double',group:'Spirits & liqueurs', label:'Liqueur double 50ml @ 20%',         ml:50,  abv:20,  icon:'🍸' },
+        { id:'premix-250',    group:'Others',          label:'Pre‑mixed can 250ml @ 5%',            ml:250, abv:5,   icon:'🥫' },
+      ].map(x=>({ ...x, units: (x.ml * x.abv)/1000 }));
+
+      this.state = { favourites: new Set(), plan: [] };
+      this.render();
+    }
+
+    attributeChangedCallback(){
+      this.target = Number(this.getAttribute('target') || this.target || 14);
+      this.tolerance = Number(this.getAttribute('tolerance') || this.tolerance || 0.5);
+      this.theme = (this.getAttribute('theme')||this.theme||'dark').toLowerCase();
+      this.accent = this.getAttribute('accent') || this.accent;
+      this.locale = this.getAttribute('locale') || this.locale;
+      this.render();
+    }
+
+    unitsFor(id){ return this.catalog.find(x=>x.id===id).units; }
+    iconFor(id){ return this.catalog.find(x=>x.id===id).icon; }
+    shortLabel(id){
+      const item = this.catalog.find(x=>x.id===id);
+      if (!item) return '';
+      const l = item.label || '';
+      const idx = l.indexOf(' (');
+      return idx > -1 ? l.slice(0, idx) : l;
+    }
+    fmt(n){ return new Intl.NumberFormat(this.locale, { maximumFractionDigits: 2 }).format(n); }
+
+    makePlan() {
+      const chosen = [...this.state.favourites];
+      if (!chosen.length) return [];
+      const unitValues = chosen.map(id => ({ id, u: this.unitsFor(id) })).sort((a,b)=>a.u-b.u);
+      const raw = unitValues.map(({id})=>({ id, count: 1 }));
+      const total = () => raw.reduce((s,p)=> s + p.count * unitValues.find(v=>v.id===p.id).u, 0);
+      let guard=0;
+      while (Math.abs(this.target - total()) > this.tolerance && guard<400) {
+        const diff = this.target - total();
+        if (diff>0) {
+          raw.sort((a,b)=> this.unitsFor(a.id) - this.unitsFor(b.id))[0].count++;
+        } else {
+          const cand = raw.sort((a,b)=> this.unitsFor(b.id) - this.unitsFor(a.id)).find(x=>x.count>1);
+          if (cand) cand.count--; else break;
+        }
+        guard++;
+      }
+      return raw;
+    }
+
+    spreadAcrossWeek(plan){
+      // Always space drinking days out across the week and keep alcohol‑free gaps
+      const days = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(name=>({name, items:[]}));
+      const expanded = plan.flatMap(p=> Array.from({length:p.count}, ()=> ({ id:p.id })) );
+
+      // Decide how many drinking days to use: aim for 3; with fewer drinks use 1 or 2, never 0
+      const k = Math.max( Math.min(3, expanded.length), expanded.length ? 1 : 0 );
+
+      // Predefined, well‑spaced slot sets to avoid adjacent drinking days
+      const slotSets = {
+        1: [3],        // Wed
+        2: [1,5],      // Tue & Sat
+        3: [0,3,6],    // Mon, Thu, Sun
+      };
+      const slots = slotSets[k] || [0,2,4];
+
+      // Distribute drinks round‑robin into chosen slots
+      expanded.forEach((item,i)=> days[ slots[i % slots.length] ].items.push(item));
+
+      // Compute units per day
+      days.forEach(d=> d.units = d.items.reduce((s,it)=> s + this.unitsFor(it.id), 0));
+      return days;
+    }
+
+    toggle(id){
+      if (this.state.favourites.has(id)) this.state.favourites.delete(id); else this.state.favourites.add(id);
+      this.state.plan = this.makePlan();
+      this.render();
+    }
+
+    openModal(){ this.shadowRoot.getElementById('viz').showModal(); this.resizePing(); }
+    closeModal(){ this.shadowRoot.getElementById('viz').close(); this.resizePing(); }
+
+    resizePing(){
+      if(window.parent!==window){
+        requestAnimationFrame(()=>{
+          const h=document.body.scrollHeight;
+          window.parent.postMessage({widgetHeight:h, source:'safe-drinks-widget'},'*');
+        });
+      }
+    }
+
+    render(){
+      const style = `
+        .card{background:var(--panel);border-radius:var(--radius);box-shadow:var(--shadow);padding:22px}
+        h1{font-size:clamp(20px,2.6vw,28px);margin:0 0 10px}
+        p.lead{color:var(--muted);margin:0 0 16px}
+        .grid{display:grid;gap:var(--gap)}
+        .selectors{grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
+        .drink{border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:14px;display:grid;gap:8px}
+        .toggle{cursor:pointer;border:1.5px solid rgba(255,255,255,.18);background:transparent;color:inherit;border-radius:999px;padding:.5rem .9rem}
+        .toggle[aria-pressed="true"]{border-color:${this.accent};box-shadow:0 0 0 3px rgba(92,225,230,.35)}
+        .muted{color:var(--muted)}
+        .footer{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+        .btn{cursor:pointer;background:${this.accent};color:#041017;border:0;border-radius:12px;padding:.7rem 1rem;font-weight:700}
+        .chips{display:flex;flex-wrap:wrap;gap:10px}
+        .chip{border:1px dashed rgba(255,255,255,.25);border-radius:999px;padding:.35rem .7rem}
+        .bar{height:12px;background:rgba(255,255,255,.12);border-radius:999px;overflow:hidden}
+        .bar>span{display:block;height:100%;background:${this.accent};width:0}
+        .days{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
+        .day{background:rgba(255,255,255,.06);border-radius:12px;padding:10px}
+        .day .name{font-weight:700}
+        .day.afd{opacity:.85}
+        dialog::backdrop{background:rgba(0,0,0,.55)}
+        dialog{border:0;border-radius:16px;max-width:min(860px,96vw);padding:0;box-shadow:var(--shadow);background:var(--panel);color:var(--ink)}
+        .modal{padding:18px}
+        .iconrow{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+        .icon{width:26px;height:26px;border-radius:6px;border:1px solid rgba(255,255,255,.15);display:grid;place-items:center;font-size:18px}
+        .legend{margin-top:10px;font-size:13px;color:var(--muted)}
+        .legend-item{display:inline-flex;align-items:center;gap:6px;margin-right:10px;white-space:nowrap}
+        .icons{font-size:20px;line-height:1.2}
+      `;
+
+      const favs = [...this.state.favourites];
+      const plan = this.makePlan();
+      const totalUnits = plan.reduce((s,p)=> s + p.count * this.unitsFor(p.id), 0);
+      const pct = Math.min(100, Math.max(0, (totalUnits/this.target)*100));
+      const week = plan.length ? this.spreadAcrossWeek(plan) : [];
+
+      const byGroup = (arr)=>{
+        const out = {};
+        arr.forEach(it=>{ (out[it.group] ||= []).push(it); });
+        return out;
+      };
+      const grouped = byGroup(this.catalog);
+
+      const usedIds = week.length ? Array.from(new Set(week.flatMap(d => d.items.map(it=>it.id)))) : [];
+      const legendHTML = usedIds.length ? `<div class="legend"><strong>Legend:</strong> ${usedIds.map(id=>`<span class="legend-item">${this.iconFor(id)} ${this.shortLabel(id)}</span>`).join(' · ')}</div>` : '';
+
+      this.shadowRoot.innerHTML = `
+        <style>${style}</style>
+        <div class="card">
+          <h1 aria-live="polite">How could your weekly drinking add up to ${this.target} units?</h1>
+          <p class="lead">Pick drinks you <em>usually</em> have in a week. Aim for <strong>at least two alcohol‑free days</strong> and spread drinking across <strong>at least three days</strong>.</p>
+
+          <div class="grid selectors" role="group" aria-label="Drink types">
+            ${Object.entries(grouped).map(([group, items])=>`
+              <fieldset class="drink">
+                <legend>${group}</legend>
+                ${items.map(item=>{
+                  const checked = this.state.favourites.has(item.id);
+                  return `
+                    <div>
+                      <button class="toggle" aria-pressed="${checked}" aria-label="Toggle ${item.label}" data-id="${item.id}">${checked? 'Selected ' + item.icon : 'Select ' + item.icon}</button>
+                      <span> ${item.label} <span class="muted">(${this.fmt(item.units)} units)</span></span>
+                    </div>
+                  `;
+                }).join('')}
+              </fieldset>
+            `).join('')}
+          </div>
+
+          <div class="footer" style="margin-top:10px">
+            <div class="muted">Selected: <strong>${favs.length}</strong> • Target: <strong>${this.target}</strong> units</div>
+            ${plan.length?`<button class="btn" id="vizBtn" aria-haspopup="dialog">How your week adds up</button>`:''}
+          </div>
+
+          <div class="result" id="result">
+            ${plan.length?`
+            <div class="chips" aria-live="polite" style="margin-top:10px">
+              ${plan.map(p=>{
+                const d = this.catalog.find(x=>x.id===p.id);
+                return `<span class="chip">${p.count} × ${d.icon} ${d.label} <span class="muted">(${this.fmt(p.count*d.units)}u)</span></span>`;
+              }).join('')}
+            </div>
+            <div style="margin-top:8px">
+              <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="${this.target}" aria-valuenow="${this.fmt(totalUnits)}" aria-label="Total units">
+                <span style="width:${pct}%"></span>
+              </div>
+              <p class="muted" style="margin:.35rem 0 0">Total: <strong>${this.fmt(totalUnits)}</strong> / ${this.target} units</p>
+            </div>
+            <div class="days" style="margin-top:10px">
+              ${week.map(d=>`
+                <div class="day ${d.units?'' : 'afd'}">
+                  <div class="name">${d.name}</div>
+                  <div>${d.units? this.fmt(d.units)+ ' units' : 'Alcohol‑free'}</div>
+                </div>
+              `).join('')}
+            </div>
+            ` : `<p class="muted" style="margin-top:10px">Choose some drinks above to build a week—then open the diagram for a simple view with icons and a 7‑day spread (including alcohol‑free days).</p>`}
+          </div>
+
+          <dialog id="viz">
+            <div class="modal">
+              <header style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                <h2 style="margin:0">Your week at a glance</h2>
+                <button class="toggle" id="closeViz" aria-label="Close">Close</button>
+              </header>
+              ${week.length?`
+              <div class="days">
+                ${week.map(d=>`
+                  <div class="day ${d.units?'' : 'afd'}">
+                    <div class="name">${d.name}</div>
+                    <div class="icons">${d.units? d.items.map(it=>this.iconFor(it.id)).join(' ') : 'Alcohol‑free'}</div>
+                  </div>
+                `).join('')}
+              </div>
+              ${legendHTML}
+              `:''}
+            </div>
+          </dialog>
+        </div>
+      `;
+
+      // Toggle listeners (drink selectors)
+      this.shadowRoot.querySelectorAll('.toggle[data-id]').forEach(btn=>{
+        btn.addEventListener('click', (e)=>{
+          e.preventDefault();
+          const id = btn.getAttribute('data-id');
+          this.toggle(id);
+        });
+      });
+      // Modal open/close
+      const vizBtn = this.shadowRoot.getElementById('vizBtn');
+      if (vizBtn) vizBtn.addEventListener('click', ()=> this.openModal());
+      const close = this.shadowRoot.getElementById('closeViz');
+      if (close) close.addEventListener('click', ()=> this.closeModal());
+
+      this.resizePing();
+    }
+  }
+  customElements.define('safe-drinks-widget', SafeDrinksWidget);
+
+  // Auto-resize when inside an iframe (parent page should listen to widgetHeight)
+  if(window.parent!==window){
+    const ro = new ResizeObserver(()=>{
+      const h=document.body.scrollHeight;
+      window.parent.postMessage({widgetHeight:h, source:'safe-drinks-widget'},'*');
+    });
+    ro.observe(document.documentElement);
+    ro.observe(document.body);
+  }
+  </script>
+</body>
+</html>
